@@ -5,25 +5,31 @@ local util = require("colorbuddy.util")
 local HSL = require("colorbuddy.data.hsl")
 local RGB = require("colorbuddy.data.rgb")
 
-local operator_intensity = function(operator)
-  local supported_metamethods = {
-    ["-"] = true,
-    ["+"] = true,
-  }
-  local operand_metamethod = supported_metamethods[operator]
+local math_sqrt = math.sqrt
+local hsl_to_rgb_values = RGB._hsl_to_rgb_values
 
-  if operand_metamethod == nil then
-    return nil
+local function clamp01(val)
+  if val < 0 then
+    return 0
   end
+  if val > 1 then
+    return 1
+  end
+  return val
+end
 
-  local doit = function(origin, mixin, intensity)
-    if operator == "-" then
-      return util.clamp(origin - (intensity * mixin), 0, 1)
-    elseif operator == "+" then
-      return util.clamp(origin + (intensity * mixin), 0, 1)
+local operator_intensity = function(operator)
+  local doit
+  if operator == "-" then
+    doit = function(origin, mixin, intensity)
+      return clamp01(origin - (intensity * mixin))
     end
-
-    error("unsupported operator")
+  elseif operator == "+" then
+    doit = function(origin, mixin, intensity)
+      return clamp01(origin + (intensity * mixin))
+    end
+  else
+    return nil
   end
 
   --- Modifier function
@@ -40,17 +46,22 @@ local operator_intensity = function(operator)
       intensity = 1.0
     end
 
-    local original = RGB:from_hsl(hsl)
+    local h1 = assert(hsl.H, "Must have H")
+    local s1 = assert(hsl.S, "Must have S")
+    local l1 = assert(hsl.L, "Must have L")
+    local or1, og1, ob1 = hsl_to_rgb_values(h1, s1, l1)
+
     local operand_hsl = operand:to_hsl()
-    local mixin = RGB:from_hsl(operand_hsl)
+    local h2 = assert(operand_hsl.H, "Must have H")
+    local s2 = assert(operand_hsl.S, "Must have S")
+    local l2 = assert(operand_hsl.L, "Must have L")
+    local mr, mg, mb = hsl_to_rgb_values(h2, s2, l2)
 
-    local resulting_rgb = RGB:new(
-      doit(original.r, mixin.r, intensity),
-      doit(original.g, mixin.g, intensity),
-      doit(original.b, mixin.b, intensity)
+    return HSL:_from_rgb_values(
+      doit(or1, mr, intensity),
+      doit(og1, mg, intensity),
+      doit(ob1, mb, intensity)
     )
-
-    return HSL:from_rgb(resulting_rgb)
   end
 end
 
@@ -65,11 +76,15 @@ local modifiers = {}
 ---@param amount number|nil: Amount to darken
 ---@return ColorbuddyHSL
 modifiers.dark = function(hsl, amount)
-  if amount == nil or amount == {} then
+  if amount == nil then
     amount = 0.1
   end
 
-  return HSL:new(hsl.H, hsl.S, math.max(0, hsl.L - amount))
+  local l = hsl.L - amount
+  if l < 0 then
+    l = 0
+  end
+  return HSL:new(hsl.H, hsl.S, l)
 end
 
 --- Lighten a color
@@ -81,7 +96,11 @@ modifiers.light = function(hsl, amount)
     amount = 0.1
   end
 
-  return HSL:new(hsl.H, hsl.S, math.min(1, hsl.L + amount))
+  local l = hsl.L + amount
+  if l > 1 then
+    l = 1
+  end
+  return HSL:new(hsl.H, hsl.S, l)
 end
 
 --- Lighten a color
@@ -93,21 +112,18 @@ modifiers.saturate = function(hsl, amount)
     amount = 0.1
   end
 
-  return HSL:new(hsl.H, util.clamp(hsl.S + amount, 0, 1), hsl.L)
+  return HSL:new(hsl.H, clamp01(hsl.S + amount), hsl.L)
 end
 
-modifiers.subtract = function(hsl, color_object, intensity)
-  return operator_intensity("-")(hsl, color_object, intensity)
-end
-
-modifiers.add = function(hsl, color_object, intensity)
-  return operator_intensity("+")(hsl, color_object, intensity)
-end
+modifiers.subtract = operator_intensity("-")
+modifiers.add = operator_intensity("+")
 
 modifiers.negative = function(hsl)
-  local rgb = RGB:from_hsl(hsl)
-  local neg = RGB:new(1 - rgb.r, 1 - rgb.g, 1 - rgb.b)
-  return HSL:from_rgb(neg)
+  local h = assert(hsl.H, "Must have H")
+  local s = assert(hsl.S, "Must have S")
+  local l = assert(hsl.L, "Must have L")
+  local r, g, b = hsl_to_rgb_values(h, s, l)
+  return HSL:_from_rgb_values(1 - r, 1 - g, 1 - b)
 end
 
 ---comment
@@ -115,11 +131,15 @@ end
 ---@param right ColorbuddyHSL
 ---@return ColorbuddyHSL
 modifiers.average = function(left, right)
-  local left_rgb = RGB:from_hsl(left)
-  local right_rgb = RGB:from_hsl(right)
+  local h1 = assert(left.H, "Must have H")
+  local s1 = assert(left.S, "Must have S")
+  local l1 = assert(left.L, "Must have L")
+  local r1, g1, b1 = hsl_to_rgb_values(h1, s1, l1)
 
-  local r1, g1, b1 = left_rgb.r, left_rgb.g, left_rgb.b
-  local r2, g2, b2 = right_rgb.r, right_rgb.g, right_rgb.b
+  local h2 = assert(right.H, "Must have H")
+  local s2 = assert(right.S, "Must have S")
+  local l2 = assert(right.L, "Must have L")
+  local r2, g2, b2 = hsl_to_rgb_values(h2, s2, l2)
 
   r1 = r1 * 255
   g1 = g1 * 255
@@ -128,11 +148,11 @@ modifiers.average = function(left, right)
   g2 = g2 * 255
   b2 = b2 * 255
 
-  local r_average = ((r1 ^ 2 + r2 ^ 2) / 2) ^ (1 / 2) / 255
-  local g_average = ((g1 ^ 2 + g2 ^ 2) / 2) ^ (1 / 2) / 255
-  local b_average = ((b1 ^ 2 + b2 ^ 2) / 2) ^ (1 / 2) / 255
+  local r_average = math_sqrt((r1 * r1 + r2 * r2) * 0.5) / 255
+  local g_average = math_sqrt((g1 * g1 + g2 * g2) * 0.5) / 255
+  local b_average = math_sqrt((b1 * b1 + b2 * b2) * 0.5) / 255
 
-  return HSL:from_rgb(RGB:new(r_average, g_average, b_average))
+  return HSL:_from_rgb_values(r_average, g_average, b_average)
 end
 
 modifiers.complement = function(hsl)
