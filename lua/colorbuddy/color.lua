@@ -94,6 +94,7 @@ local color_arithmetic = function(operation)
 end
 
 local banned_access = { H = true, S = true, L = true }
+local modifier_methods = {}
 
 local mt_color = {
   __type__ = "color",
@@ -109,15 +110,20 @@ local mt_color = {
     -- Return what the modifiers would be if we ran it based on the table's values
     -- TODO(base)
     if modifiers[key] then
-      return function(s_table, ...)
-        if s_table == nil then
-          return nil
+      local fn = modifier_methods[key]
+      if fn == nil then
+        fn = function(s_table, ...)
+          if s_table == nil then
+            return nil
+          end
+
+          local kiddo = s_table:new_child(s_table.name .. "-" .. tostring(get_next_color_number()), { key, ... })
+
+          return kiddo
         end
-
-        local kiddo = s_table:new_child(s_table.name .. "-" .. tostring(get_next_color_number()), { key, ... })
-
-        return kiddo
+        modifier_methods[key] = fn
       end
+      return fn
     end
 
     return nil
@@ -149,7 +155,9 @@ create_new_color = function(name, base, mods)
 
   assert(type(name) == "string", "name must be a string")
   assert(type(mods) == "table", "mods must be a table or nil")
-  assert(HSL.is_hsl(base), "base must be an HSL value" .. vim.inspect(base))
+  if not HSL.is_hsl(base) then
+    error("base must be an HSL value" .. vim.inspect(base))
+  end
 
   return setmetatable({
     __type__ = "color",
@@ -214,10 +222,12 @@ function Color.new(name, base, mods)
 
   ---@type ColorbuddyColor
   local object
+  local lower_name = string.lower(name)
+  local existing = rawget(colors, lower_name)
 
-  if colors[name] then
+  if existing then
     log.debug("Updating existing color...", name, hsl)
-    object = colors[name]
+    object = existing
 
     -- Update object in place
     object.base = hsl
@@ -234,7 +244,7 @@ function Color.new(name, base, mods)
     log.debug("Creating new color...", name, hsl)
     object = create_new_color(name, hsl, mods)
     log.debug("... Created")
-    colors[object.name] = object
+    rawset(colors, lower_name, object)
   end
 
   return object
@@ -248,9 +258,7 @@ function Color:to_vim()
     return self.name
   end
 
-  local hsl = self:to_hsl()
-  local rgb = RGB:from_hsl(hsl)
-  return rgb:to_vim()
+  return self:to_hsl():to_vim()
 end
 
 --- Apply modifiers to an hsl
@@ -259,19 +267,21 @@ end
 ---@return ColorbuddyHSL
 local function apply_modifiers(hsl, mods)
   local result = hsl
-  for _, mod in ipairs(mods) do
-    if type(mod) == "string" then
-      if modifiers[mod] then
-        result = modifiers[mod](result)
+  for i = 1, #mods do
+    local mod = mods[i]
+    local mod_type = type(mod)
+    if mod_type == "string" then
+      local fn = modifiers[mod]
+      if fn then
+        result = fn(result)
       else
         error(string.format('Invalid modifier: "%s". Please use a valid modifier', mod))
       end
-    elseif type(mod) == "table" then
+    elseif mod_type == "table" then
       local modifier_key = mod[1]
-      local modifier_arguments = util.tbl_slice(mod, 2)
-
-      if modifiers[modifier_key] ~= nil then
-        result = modifiers[modifier_key](result, unpack(modifier_arguments))
+      local fn = modifiers[modifier_key]
+      if fn ~= nil then
+        result = fn(result, unpack(mod, 2))
       else
         error(string.format('Invalid modifier: "%s". Please use a valid modifier', modifier_key))
       end
@@ -286,19 +296,35 @@ end
 --- Returns the effective HSL value
 ---@return ColorbuddyHSL
 function Color:to_hsl()
-  if not self.mods then
+  local self_mods = self.mods
+  if not self_mods then
     error("Must have mods:" .. vim.inspect(self))
+  end
+
+  local parent = self.parent
+  if parent == nil then
+    if #self_mods == 0 then
+      return self.base
+    end
+    return apply_modifiers(self.base, self_mods)
   end
 
   -- Collect all the parent mods, then ours and then apply
   local mods = {}
-  local parent = self.parent
+  local idx = 0
   while parent do
-    vim.list_extend(mods, parent.mods)
+    local pmods = parent.mods
+    for i = 1, #pmods do
+      idx = idx + 1
+      mods[idx] = pmods[i]
+    end
     parent = parent.parent
   end
 
-  vim.list_extend(mods, self.mods)
+  for i = 1, #self_mods do
+    idx = idx + 1
+    mods[idx] = self_mods[i]
+  end
 
   return apply_modifiers(self.base, mods)
 end

@@ -32,4 +32,22 @@ describe("modifiers", function()
     local original_string = "#325abd"
     assert.are.same(original_string, modifiers.complement(modifiers.complement(HSL:from_vim(original_string))):to_vim())
   end)
+
+  it("should clamp dark, light, and saturate at bounds", function()
+    local low = HSL:new(120, 0.05, 0.05)
+    assert.are.same(0, modifiers.dark(low).L)
+    assert.are.same(0, modifiers.dark(low, 0.5).L)
+    assert.are.same(0, modifiers.saturate(low, -0.5).S)
+
+    local high = HSL:new(240, 0.95, 0.95)
+    assert.are.same(1, modifiers.light(high).L)
+    assert.are.same(1, modifiers.light(high, 0.5).L)
+    assert.are.same(1, modifiers.saturate(high).S)
+  end)
+
+  it("should return input unchanged when add/subtract operand is nil", function()
+    local h = HSL:from_vim("#325abd")
+    assert.are.same(h, modifiers.add(h, nil))
+    assert.are.same(h, modifiers.subtract(h, nil))
+  end)
 end)
